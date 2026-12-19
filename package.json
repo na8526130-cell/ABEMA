@@ -6,9 +6,14 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js",
+    "build:render": "npm run build && npm run build:server",
+    "start:render": "node server.js",
+    "build:vercel": "npm run build && esbuild server/api.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.js",
+    "build:gas": "vite build --config vite.gas.config.ts",
     "start": "node server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist server.js api/index.js gas/index.html",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
