@@ -1,0 +1,6 @@
+{
+  "name": "ABEMA Stream",
+  "description": "内蔵サーバー中継でABEMAのライブ配信チャンネルをブラウザで視聴・検索・M3U8解析できるストリーミングプレイヤー。外部中継サーバーやChoco-Abemaサーバーは不使用。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
