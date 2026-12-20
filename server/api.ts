@@ -14,6 +14,10 @@ import {
   parseM3u8Playlist,
   sanitizePlaybackLinks,
 } from '../src/shared/abemaParser.ts';
+import {
+  buildOpaqueStreamUrl,
+  decodeRelayToken,
+} from '../src/shared/urlToken.ts';
 import type {
   AbemaChannel,
   AbemaSlot,
@@ -327,8 +331,18 @@ app.options('/api/stream/proxy', (_req, res) => {
   res.status(204).end();
 });
 
-async function handleStreamProxy(req: express.Request, res: express.Response) {
-  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+async function handleStreamProxy(
+  req: express.Request,
+  res: express.Response,
+  overrideRawUrl?: string,
+  useOpaqueTokens = false
+) {
+  const rawUrl =
+    typeof overrideRawUrl === 'string'
+      ? overrideRawUrl.trim()
+      : typeof req.query.url === 'string'
+        ? req.query.url.trim()
+        : '';
   const validated = validateStreamProxyUrl(rawUrl);
   if (!validated) {
     res.status(400).json({
@@ -403,7 +417,9 @@ async function handleStreamProxy(req: express.Request, res: express.Response) {
         return;
       }
       const text = buf.toString('utf-8');
-      const rewritten = rewriteM3u8ForProxy(text, currentUrl, '/api/stream/proxy');
+      const rewritten = useOpaqueTokens
+        ? rewriteM3u8ForProxy(text, currentUrl, '/api/s', buildOpaqueStreamUrl)
+        : rewriteM3u8ForProxy(text, currentUrl, '/api/stream/proxy');
       res.status(upstreamRes.status);
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
@@ -463,8 +479,30 @@ async function handleStreamProxy(req: express.Request, res: express.Response) {
   }
 }
 
-app.get('/api/stream/proxy', handleStreamProxy);
-app.head('/api/stream/proxy', handleStreamProxy);
+app.get('/api/stream/proxy', (req, res) => {
+  void handleStreamProxy(req, res, undefined, false);
+});
+app.head('/api/stream/proxy', (req, res) => {
+  void handleStreamProxy(req, res, undefined, false);
+});
+
+// Opaque token stream relay (no external hostnames or ".m3u8" in client URL)
+app.get('/api/s/:token', (req, res) => {
+  const decoded = decodeRelayToken(req.params.token);
+  if (!decoded) {
+    res.status(400).json({ ok: false, message: '無効なトークンです。' });
+    return;
+  }
+  void handleStreamProxy(req, res, decoded, true);
+});
+app.head('/api/s/:token', (req, res) => {
+  const decoded = decodeRelayToken(req.params.token);
+  if (!decoded) {
+    res.status(400).json({ ok: false, message: '無効なトークンです。' });
+    return;
+  }
+  void handleStreamProxy(req, res, decoded, true);
+});
 
 // Check whether an arbitrary episode/program ID has a playable VOD preview stream
 app.get('/api/vod/check/:programId', async (req, res) => {
@@ -522,8 +560,17 @@ function setCachedThumb(key: string, dataUri: string): void {
 }
 
 // Base64 thumbnail proxy (strictly image.p-c2-x.abema-tv.com only)
-app.get('/api/thumb', async (req, res) => {
-  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+async function handleThumbRequest(
+  req: express.Request,
+  res: express.Response,
+  overrideRawUrl?: string
+) {
+  const rawUrl =
+    typeof overrideRawUrl === 'string'
+      ? overrideRawUrl.trim()
+      : typeof req.query.url === 'string'
+        ? req.query.url.trim()
+        : '';
   const validated = validateAllowedAbemaUrl(rawUrl);
   if (!validated || validated.hostname.toLowerCase() !== 'image.p-c2-x.abema-tv.com') {
     res.status(400).json({ ok: false, message: '許可されていない画像URLです。' });
@@ -585,6 +632,20 @@ app.get('/api/thumb', async (req, res) => {
   } catch {
     res.status(502).json({ ok: false, message: 'サムネイルの変換に失敗しました。' });
   }
+}
+
+app.get('/api/thumb', (req, res) => {
+  void handleThumbRequest(req, res);
+});
+
+// Opaque token Base64 thumbnail route (no external hostname in client URL)
+app.get('/api/t/:token', (req, res) => {
+  const decoded = decodeRelayToken(req.params.token);
+  if (!decoded) {
+    res.status(400).json({ ok: false, message: '無効なトークンです。' });
+    return;
+  }
+  void handleThumbRequest(req, res, decoded);
 });
 
 // Full live catalog: channels + currently broadcasting slots

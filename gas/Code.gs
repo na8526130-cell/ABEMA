@@ -202,11 +202,33 @@ function validateStreamProxyUrl_(rawUrl) {
   return parsed;
 }
 
-function rewriteM3u8ForProxy_(body, baseUrl, proxyPrefix) {
+function encodeRelayToken_(rawUrl) {
+  return Utilities.base64EncodeWebSafe(String(rawUrl || ''), Utilities.Charset.UTF_8).replace(/=+$/, '');
+}
+
+function decodeRelayToken_(token) {
+  if (!token || typeof token !== 'string' || !/^[A-Za-z0-9_-]{4,2048}$/.test(token)) {
+    return null;
+  }
+  try {
+    var padded = token;
+    while (padded.length % 4 !== 0) padded += '=';
+    var bytes = Utilities.base64DecodeWebSafe(padded, Utilities.Charset.UTF_8);
+    return Utilities.newBlob(bytes).getDataAsString('UTF-8');
+  } catch (e) {
+    return null;
+  }
+}
+
+function rewriteM3u8ForProxy_(body, baseUrl, proxyPrefix, useOpaque) {
   var prefix = proxyPrefix || '/api/stream/proxy';
-  var toProxy = function (abs) {
-    return prefix + '?url=' + encodeURIComponent(abs);
-  };
+  var toProxy = useOpaque
+    ? function (abs) {
+        return '/api/s/' + encodeRelayToken_(abs);
+      }
+    : function (abs) {
+        return prefix + '?url=' + encodeURIComponent(abs);
+      };
   var lines = String(body || '').split(/\r?\n/);
   var out = [];
   for (var i = 0; i < lines.length; i++) {
@@ -1519,7 +1541,15 @@ function apiThumb(rawUrl, reqW, reqH) {
   }
 }
 
-function apiStreamProxy(rawUrl) {
+function apiThumbByToken(token, reqW, reqH) {
+  var decoded = decodeRelayToken_(token);
+  if (!decoded) {
+    return { status: 400, body: { ok: false, message: '無効なトークンです。' } };
+  }
+  return apiThumb(decoded, reqW, reqH);
+}
+
+function apiStreamProxy(rawUrl, useOpaque) {
   var validated = validateStreamProxyUrl_(rawUrl);
   if (!validated) {
     return {
@@ -1552,7 +1582,7 @@ function apiStreamProxy(rawUrl) {
         status: code,
         contentType: 'application/vnd.apple.mpegurl; charset=utf-8',
         isBase64: false,
-        body: rewriteM3u8ForProxy_(text, fetched.finalUrl, '/api/stream/proxy'),
+        body: rewriteM3u8ForProxy_(text, fetched.finalUrl, useOpaque ? '/api/s' : '/api/stream/proxy', Boolean(useOpaque)),
       };
     }
 
@@ -1580,6 +1610,19 @@ function apiStreamProxy(rawUrl) {
       body: JSON.stringify({ ok: false, message: 'ストリーム中継に失敗しました。' }),
     };
   }
+}
+
+function apiStreamByToken(token) {
+  var decoded = decodeRelayToken_(token);
+  if (!decoded) {
+    return {
+      status: 400,
+      contentType: 'application/json; charset=utf-8',
+      isBase64: false,
+      body: JSON.stringify({ ok: false, message: '無効なトークンです。' }),
+    };
+  }
+  return apiStreamProxy(decoded, true);
 }
 
 function apiExportM3u(params) {

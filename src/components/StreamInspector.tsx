@@ -66,9 +66,9 @@ export function StreamInspector({
   };
 
   const streamRows = [
-    { key: 'hls', label: 'HLS (M3U8)', url: item.playback.hls },
-    { key: 'hlsPreview', label: 'HLS Live Preview', url: item.playback.hlsPreview },
-    { key: 'vodPreview', label: 'HLS VOD (全編)', url: item.playback.vodPreview },
+    { key: 'hlsPreview', label: 'HLS Live Preview（視聴可）', url: item.playback.hlsPreview },
+    { key: 'vodPreview', label: 'HLS VOD 全編（視聴可）', url: item.playback.vodPreview },
+    { key: 'hls', label: 'HLS 本編（独自キー保護）', url: item.playback.hls },
     { key: 'dash', label: 'DASH (MPD)', url: item.playback.dash },
     { key: 'yospaceHlsFPS', label: 'Yospace HLS (FPS)', url: item.playback.yospaceHlsFPS },
     { key: 'yospaceDash', label: 'Yospace DASH', url: item.playback.yospaceDash },

@@ -144,9 +144,9 @@ export function WatchView({
   });
 
   const streamRows = [
-    { key: 'hls', label: 'HLS (M3U8)', url: current.playback.hls },
-    { key: 'hlsPreview', label: 'HLS Live Preview', url: current.playback.hlsPreview },
-    { key: 'vodPreview', label: 'HLS VOD (全編)', url: current.playback.vodPreview },
+    { key: 'hlsPreview', label: 'HLS Live Preview（視聴可）', url: current.playback.hlsPreview },
+    { key: 'vodPreview', label: 'HLS VOD 全編（視聴可）', url: current.playback.vodPreview },
+    { key: 'hls', label: 'HLS 本編（独自キー保護）', url: current.playback.hls },
     { key: 'dash', label: 'DASH (MPD)', url: current.playback.dash },
   ].filter((r): r is { key: string; label: string; url: string } => Boolean(r.url));
 
@@ -188,9 +188,9 @@ export function WatchView({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         {/* Main Player Column */}
         <div className={`space-y-5 ${theaterMode ? 'lg:col-span-12' : 'lg:col-span-8'}`}>
-          {current.playback.hls ? (
+          {current.playback.hls || current.playback.hlsPreview || current.playback.vodPreview ? (
             <HlsPlayer
-              url={current.playback.hls}
+              url={current.playback.hls || current.playback.hlsPreview || current.playback.vodPreview!}
               previewUrl={current.playback.hlsPreview}
               vodPreviewUrl={current.playback.vodPreview}
               defaultSource={preferredSource}

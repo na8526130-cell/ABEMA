@@ -23,7 +23,13 @@ import {
   parseM3u8Playlist,
 } from '../shared/abemaParser';
 import type { HlsVariant } from '../shared/types';
-import { buildWorkerProxyUrl, getRelayLabel } from '../shared/workerConfig';
+import { buildOpaqueStreamUrl } from '../shared/urlToken';
+import {
+  BUILTIN_RELAY_TARGET,
+  buildWorkerProxyUrl,
+  getRelayLabel,
+  isGasEnvironment,
+} from '../shared/workerConfig';
 import { ThumbnailImage } from './ThumbnailImage';
 
 type PlaybackEngine = 'auto' | 'hlsjs' | 'native';
@@ -239,6 +245,7 @@ export function HlsPlayer({
   const [detectedVariants, setDetectedVariants] = useState<HlsVariant[] | undefined>();
   const [streamHasDiscontinuity, setStreamHasDiscontinuity] = useState(false);
   const [playbackSession, setPlaybackSession] = useState(0);
+  const [forceBuiltinFallback, setForceBuiltinFallback] = useState(false);
 
   const activeUrl = useMemo(() => {
     if (sourceKind === 'vod' && hasVodPreview && vodPreviewUrl) return vodPreviewUrl;
@@ -246,12 +253,14 @@ export function HlsPlayer({
     return url;
   }, [sourceKind, hasVodPreview, vodPreviewUrl, hasPreview, previewUrl, url]);
 
+  const effectiveRelayTarget = forceBuiltinFallback ? BUILTIN_RELAY_TARGET : workerBaseUrl;
+
   const effectiveStreamUrl = useMemo(
-    () => buildWorkerProxyUrl(activeUrl, workerBaseUrl),
-    [activeUrl, workerBaseUrl]
+    () => buildWorkerProxyUrl(activeUrl, effectiveRelayTarget),
+    [activeUrl, effectiveRelayTarget]
   );
 
-  const relayLabel = getRelayLabel(workerBaseUrl);
+  const relayLabel = getRelayLabel(effectiveRelayTarget);
   const isVodMode = sourceKind === 'vod' || (Number.isFinite(duration) && duration > 0 && sourceKind !== 'preview');
   const showSeekBar = sourceKind === 'vod' && Number.isFinite(duration) && duration > 0;
 
@@ -296,10 +305,11 @@ export function HlsPlayer({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Reset source selection when switching channel / episode
+  // Reset source selection & relay fallback when switching channel / episode / relay setting
   useEffect(() => {
     setSourceKind(resolveInitialSource());
-  }, [url, previewUrl, vodPreviewUrl, defaultSource, resolveInitialSource]);
+    setForceBuiltinFallback(false);
+  }, [url, previewUrl, vodPreviewUrl, defaultSource, workerBaseUrl, resolveInitialSource]);
 
   const startPlayback = useCallback(
     async (
@@ -322,7 +332,10 @@ export function HlsPlayer({
           : targetSource === 'preview' && hasPreview && previewUrl
             ? previewUrl
             : url;
-      const relayTarget = buildWorkerProxyUrl(rawTarget, workerBaseUrl);
+      const relayTarget = buildWorkerProxyUrl(
+        rawTarget,
+        forceBuiltinFallback ? BUILTIN_RELAY_TARGET : workerBaseUrl
+      );
 
       destroyPlayer();
       setVideoReady(false);
@@ -343,7 +356,19 @@ export function HlsPlayer({
       }
 
       setPhase('checking');
-      const probe = await probeEncryptionFromRelay(relayTarget);
+      let probe = await probeEncryptionFromRelay(relayTarget);
+      if (
+        probe.status === 'network_error' &&
+        workerBaseUrl !== BUILTIN_RELAY_TARGET &&
+        !forceBuiltinFallback
+      ) {
+        const fallbackTarget = buildWorkerProxyUrl(rawTarget, BUILTIN_RELAY_TARGET);
+        const fallbackProbe = await probeEncryptionFromRelay(fallbackTarget);
+        if (fallbackProbe.status !== 'network_error') {
+          probe = fallbackProbe;
+          setForceBuiltinFallback(true);
+        }
+      }
       if (probe.variants) setDetectedVariants(probe.variants);
       if (probe.hasDiscontinuity) setStreamHasDiscontinuity(true);
 
@@ -376,7 +401,18 @@ export function HlsPlayer({
       setPlaybackSession((s) => s + 1);
       setPhase('playing');
     },
-    [destroyPlayer, engine, hasPreview, hasVodPreview, previewUrl, sourceKind, url, vodPreviewUrl, workerBaseUrl]
+    [
+      destroyPlayer,
+      engine,
+      forceBuiltinFallback,
+      hasPreview,
+      hasVodPreview,
+      previewUrl,
+      sourceKind,
+      url,
+      vodPreviewUrl,
+      workerBaseUrl,
+    ]
   );
 
   // Auto-start when switching channels/episodes in WatchView
@@ -444,8 +480,10 @@ export function HlsPlayer({
       }
     };
 
+    const gasMode = isGasEnvironment();
     const preferNative =
-      engine === 'native' || (engine === 'auto' && isIosOrSafari() && canUseNative);
+      !gasMode &&
+      (engine === 'native' || (engine === 'auto' && isIosOrSafari() && canUseNative));
     const engineLabel = preferNative && canUseNative ? 'ネイティブHLS' : 'HLS.js';
 
     timeoutRef.current = window.setTimeout(() => {
@@ -548,6 +586,12 @@ export function HlsPlayer({
       };
 
       const onNativeErr = () => {
+        if (!forceBuiltinFallback && effectiveRelayTarget !== BUILTIN_RELAY_TARGET) {
+          clearTimers();
+          setForceBuiltinFallback(true);
+          setPlaybackSession((s) => s + 1);
+          return;
+        }
         clearTimers();
         setVideoReady(false);
         const code = video.error?.code;
@@ -586,7 +630,7 @@ export function HlsPlayer({
         fragLoadingMaxRetry: 4,
         xhrSetup: (xhr, reqUrl) => {
           if (reqUrl.startsWith('https://license.p-c3-e.abema-tv.com/abematv-hls-preview')) {
-            xhr.open('GET', `/api/stream/proxy?url=${encodeURIComponent(reqUrl)}`, true);
+            xhr.open('GET', buildOpaqueStreamUrl(reqUrl), true);
           }
         },
       });
@@ -613,10 +657,24 @@ export function HlsPlayer({
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (!data.fatal) return;
 
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && retryCountRef.current < 2) {
-          retryCountRef.current += 1;
-          hls.startLoad();
-          return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          if (
+            !forceBuiltinFallback &&
+            effectiveRelayTarget !== BUILTIN_RELAY_TARGET &&
+            !hasPlayedFramesRef.current
+          ) {
+            clearTimers();
+            hls.destroy();
+            hlsRef.current = null;
+            setForceBuiltinFallback(true);
+            setPlaybackSession((s) => s + 1);
+            return;
+          }
+          if (retryCountRef.current < 2) {
+            retryCountRef.current += 1;
+            hls.startLoad();
+            return;
+          }
         }
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR && retryCountRef.current < 2) {
           retryCountRef.current += 1;

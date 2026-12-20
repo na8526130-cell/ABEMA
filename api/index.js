@@ -321,6 +321,42 @@ function sanitizePlaybackLinks(raw) {
   };
 }
 
+// src/shared/urlToken.ts
+function encodeRelayToken(rawUrl) {
+  const bytes = new TextEncoder().encode(rawUrl);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const base64 = typeof btoa === "function" ? btoa(binary) : Buffer.from(bytes).toString("base64");
+  return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function decodeRelayToken(token) {
+  if (!token || typeof token !== "string" || !/^[A-Za-z0-9_-]{4,2048}$/.test(token)) {
+    return null;
+  }
+  try {
+    let base64 = token.replace(/-/g, "+").replace(/_/g, "/");
+    while (base64.length % 4 !== 0) {
+      base64 += "=";
+    }
+    if (typeof atob === "function") {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new TextDecoder("utf-8").decode(bytes);
+    }
+    return Buffer.from(base64, "base64").toString("utf-8");
+  } catch {
+    return null;
+  }
+}
+function buildOpaqueStreamUrl(targetUrl) {
+  return `/api/s/${encodeRelayToken(targetUrl)}`;
+}
+
 // server/abemaSecurity.ts
 var EXACT_ALLOWED_HOSTS = /* @__PURE__ */ new Set([
   "abema.tv",
@@ -383,8 +419,8 @@ function validateStreamProxyUrl(rawUrl) {
   }
   return parsed;
 }
-function rewriteM3u8ForProxy(body, baseUrl, proxyPathPrefix = "/api/stream/proxy") {
-  const toProxy = (abs) => `${proxyPathPrefix}?url=${encodeURIComponent(abs)}`;
+function rewriteM3u8ForProxy(body, baseUrl, proxyPathPrefix = "/api/stream/proxy", urlFormatter) {
+  const toProxy = urlFormatter ?? ((abs) => `${proxyPathPrefix}?url=${encodeURIComponent(abs)}`);
   const lines = body.split(/\r?\n/);
   return lines.map((line) => {
     const trimmed = line.trim();
@@ -725,8 +761,8 @@ app.options("/api/stream/proxy", (_req, res) => {
   res.setHeader("Access-Control-Allow-Headers", "Range, Content-Type");
   res.status(204).end();
 });
-async function handleStreamProxy(req, res) {
-  const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+async function handleStreamProxy(req, res, overrideRawUrl, useOpaqueTokens = false) {
+  const rawUrl = typeof overrideRawUrl === "string" ? overrideRawUrl.trim() : typeof req.query.url === "string" ? req.query.url.trim() : "";
   const validated = validateStreamProxyUrl(rawUrl);
   if (!validated) {
     res.status(400).json({
@@ -792,7 +828,7 @@ async function handleStreamProxy(req, res) {
         return;
       }
       const text = buf.toString("utf-8");
-      const rewritten = rewriteM3u8ForProxy(text, currentUrl, "/api/stream/proxy");
+      const rewritten = useOpaqueTokens ? rewriteM3u8ForProxy(text, currentUrl, "/api/s", buildOpaqueStreamUrl) : rewriteM3u8ForProxy(text, currentUrl, "/api/stream/proxy");
       res.status(upstreamRes.status);
       res.setHeader("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
       res.setHeader("Cache-Control", "no-store");
@@ -848,8 +884,28 @@ async function handleStreamProxy(req, res) {
     res.off("close", onClientClose);
   }
 }
-app.get("/api/stream/proxy", handleStreamProxy);
-app.head("/api/stream/proxy", handleStreamProxy);
+app.get("/api/stream/proxy", (req, res) => {
+  void handleStreamProxy(req, res, void 0, false);
+});
+app.head("/api/stream/proxy", (req, res) => {
+  void handleStreamProxy(req, res, void 0, false);
+});
+app.get("/api/s/:token", (req, res) => {
+  const decoded = decodeRelayToken(req.params.token);
+  if (!decoded) {
+    res.status(400).json({ ok: false, message: "\u7121\u52B9\u306A\u30C8\u30FC\u30AF\u30F3\u3067\u3059\u3002" });
+    return;
+  }
+  void handleStreamProxy(req, res, decoded, true);
+});
+app.head("/api/s/:token", (req, res) => {
+  const decoded = decodeRelayToken(req.params.token);
+  if (!decoded) {
+    res.status(400).json({ ok: false, message: "\u7121\u52B9\u306A\u30C8\u30FC\u30AF\u30F3\u3067\u3059\u3002" });
+    return;
+  }
+  void handleStreamProxy(req, res, decoded, true);
+});
 app.get("/api/vod/check/:programId", async (req, res) => {
   const { programId } = req.params;
   if (!isValidId(programId)) {
@@ -898,8 +954,8 @@ function setCachedThumb(key, dataUri) {
   }
   thumbCache.set(key, { dataUri, expiresAt: Date.now() + THUMB_CACHE_TTL_MS });
 }
-app.get("/api/thumb", async (req, res) => {
-  const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+async function handleThumbRequest(req, res, overrideRawUrl) {
+  const rawUrl = typeof overrideRawUrl === "string" ? overrideRawUrl.trim() : typeof req.query.url === "string" ? req.query.url.trim() : "";
   const validated = validateAllowedAbemaUrl(rawUrl);
   if (!validated || validated.hostname.toLowerCase() !== "image.p-c2-x.abema-tv.com") {
     res.status(400).json({ ok: false, message: "\u8A31\u53EF\u3055\u308C\u3066\u3044\u306A\u3044\u753B\u50CFURL\u3067\u3059\u3002" });
@@ -954,6 +1010,17 @@ app.get("/api/thumb", async (req, res) => {
   } catch {
     res.status(502).json({ ok: false, message: "\u30B5\u30E0\u30CD\u30A4\u30EB\u306E\u5909\u63DB\u306B\u5931\u6557\u3057\u307E\u3057\u305F\u3002" });
   }
+}
+app.get("/api/thumb", (req, res) => {
+  void handleThumbRequest(req, res);
+});
+app.get("/api/t/:token", (req, res) => {
+  const decoded = decodeRelayToken(req.params.token);
+  if (!decoded) {
+    res.status(400).json({ ok: false, message: "\u7121\u52B9\u306A\u30C8\u30FC\u30AF\u30F3\u3067\u3059\u3002" });
+    return;
+  }
+  void handleThumbRequest(req, res, decoded);
 });
 app.get("/api/catalog", async (req, res) => {
   try {

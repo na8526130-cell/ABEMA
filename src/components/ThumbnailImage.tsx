@@ -1,5 +1,6 @@
 import { Tv } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { buildOpaqueThumbUrl } from '../shared/urlToken';
 
 interface ThumbnailImageProps {
   src?: string;
@@ -29,7 +30,7 @@ async function fetchBase64Thumbnail(
 
   const promise = (async () => {
     try {
-      const endpoint = `/api/thumb?url=${encodeURIComponent(rawUrl)}&w=${width}&h=${height}`;
+      const endpoint = buildOpaqueThumbUrl(rawUrl, width, height);
       const res = await fetch(endpoint);
       if (!res.ok) return null;
       const data = (await res.json()) as { ok?: boolean; dataUri?: string };

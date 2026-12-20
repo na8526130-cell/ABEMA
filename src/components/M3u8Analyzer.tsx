@@ -5,7 +5,11 @@ import {
   isValidHttpsUrl,
   parseM3u8Playlist,
 } from '../shared/abemaParser';
-import { buildWorkerProxyUrl, getRelayLabel } from '../shared/workerConfig';
+import {
+  BUILTIN_RELAY_TARGET,
+  buildWorkerProxyUrl,
+  getRelayLabel,
+} from '../shared/workerConfig';
 import type { HlsAnalysisResult, HlsProbeResponse } from '../shared/types';
 
 interface M3u8AnalyzerProps {
@@ -67,11 +71,24 @@ export function M3u8Analyzer({
     setRawManifest('');
     try {
       const fetchTarget = buildWorkerProxyUrl(clean, workerBaseUrl);
-      const res = await fetch(fetchTarget, {
-        method: 'GET',
-        mode: 'cors',
-        credentials: 'omit',
-      });
+      let res: Response;
+      try {
+        res = await fetch(fetchTarget, {
+          method: 'GET',
+          mode: 'cors',
+          credentials: 'omit',
+        });
+      } catch (err) {
+        if (workerBaseUrl !== BUILTIN_RELAY_TARGET) {
+          res = await fetch(buildWorkerProxyUrl(clean, BUILTIN_RELAY_TARGET), {
+            method: 'GET',
+            mode: 'cors',
+            credentials: 'omit',
+          });
+        } else {
+          throw err;
+        }
+      }
       const text = await res.text();
       setRawManifest(text);
 

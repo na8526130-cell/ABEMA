@@ -96,6 +96,9 @@ const GAS_BRIDGE_SCRIPT = `<script>
     if (p === '/api/hls-inspect') return callGas('apiHlsInspect', bodyJson.url || '').then(makeJsonResponse);
     if (p === '/api/vod-search') return callGas('apiVodSearch', q.q || '').then(makeJsonResponse);
     if (p === '/api/thumb') return callGas('apiThumb', q.url || '', q.w || 420, q.h || 236).then(makeJsonResponse);
+    if (p.indexOf('/api/t/') === 0) {
+      return callGas('apiThumbByToken', decodeURIComponent(p.slice('/api/t/'.length)), q.w || 420, q.h || 236).then(makeJsonResponse);
+    }
     if (p.indexOf('/api/slot/') === 0) {
       return callGas('apiSlot', decodeURIComponent(p.slice('/api/slot/'.length))).then(makeJsonResponse);
     }
@@ -119,6 +122,15 @@ const GAS_BRIDGE_SCRIPT = `<script>
         });
       });
     }
+    if (p.indexOf('/api/s/') === 0) {
+      return callGas('apiStreamByToken', decodeURIComponent(p.slice('/api/s/'.length))).then(function (r) {
+        var payload = r.isBase64 ? b64ToBytes(r.body || '') : (r.body || '');
+        return new Response(payload, {
+          status: r.status || 200,
+          headers: { 'Content-Type': r.contentType || 'application/octet-stream' },
+        });
+      });
+    }
 
     return Promise.resolve(new Response(JSON.stringify({ ok: false, message: 'APIエンドポイントが見つかりません。' }), {
       status: 404,
@@ -126,7 +138,7 @@ const GAS_BRIDGE_SCRIPT = `<script>
     }));
   };
 
-  // Intercept XMLHttpRequest only for /api/stream/proxy so hls.js works in built-in & key-fallback modes
+  // Intercept XMLHttpRequest only for /api/stream/proxy and /api/s/<token> so hls.js works over GAS RPC
   var OrigXHR = window.XMLHttpRequest;
   function defineVal(obj, key, val) {
     try {
@@ -136,7 +148,7 @@ const GAS_BRIDGE_SCRIPT = `<script>
 
   function PatchedXHR() {
     var xhr = new OrigXHR();
-    var interceptedUrl = null;
+    var intercepted = null;
     var aborted = false;
     var origOpen = xhr.open.bind(xhr);
     var origSend = xhr.send.bind(xhr);
@@ -145,16 +157,21 @@ const GAS_BRIDGE_SCRIPT = `<script>
     xhr.open = function (method, url, async, user, pass) {
       var api = splitApiPath(typeof url === 'string' ? url : String(url || ''));
       if (api && api.pathname === '/api/stream/proxy') {
-        interceptedUrl = parseQuery(api.search).url || '';
+        intercepted = { fn: 'apiStreamProxy', arg: parseQuery(api.search).url || '', responseUrl: api.pathname + api.search };
         defineVal(xhr, 'readyState', 1);
         return;
       }
-      interceptedUrl = null;
+      if (api && api.pathname.indexOf('/api/s/') === 0) {
+        intercepted = { fn: 'apiStreamByToken', arg: decodeURIComponent(api.pathname.slice('/api/s/'.length)), responseUrl: api.pathname };
+        defineVal(xhr, 'readyState', 1);
+        return;
+      }
+      intercepted = null;
       return origOpen(method, url, async === undefined ? true : async, user, pass);
     };
 
     xhr.abort = function () {
-      if (interceptedUrl !== null) {
+      if (intercepted !== null) {
         aborted = true;
         defineVal(xhr, 'readyState', 0);
         try { xhr.dispatchEvent(new Event('abort')); } catch (e) {}
@@ -164,12 +181,12 @@ const GAS_BRIDGE_SCRIPT = `<script>
     };
 
     xhr.send = function (body) {
-      if (interceptedUrl === null) {
+      if (intercepted === null) {
         return origSend(body);
       }
-      var target = interceptedUrl;
+      var reqInfo = intercepted;
       aborted = false;
-      callGas('apiStreamProxy', target).then(function (r) {
+      callGas(reqInfo.fn, reqInfo.arg).then(function (r) {
         if (aborted) return;
         var status = r && typeof r.status === 'number' ? r.status : 502;
         var ct = (r && r.contentType) || 'application/octet-stream';
@@ -180,7 +197,7 @@ const GAS_BRIDGE_SCRIPT = `<script>
         defineVal(xhr, 'readyState', 4);
         defineVal(xhr, 'status', status);
         defineVal(xhr, 'statusText', status >= 200 && status < 300 ? 'OK' : 'Error');
-        defineVal(xhr, 'responseURL', '/api/stream/proxy?url=' + encodeURIComponent(target));
+        defineVal(xhr, 'responseURL', reqInfo.responseUrl);
         xhr.getResponseHeader = function (name) {
           return String(name || '').toLowerCase() === 'content-type' ? ct : null;
         };

@@ -45,7 +45,7 @@ export function QuickRelayMenu({
       label: 'Cloudflare Worker',
       sub: (config.baseUrl || DEFAULT_WORKER_URL).replace(/^https:\/\//, ''),
     },
-    { id: 'builtin', label: '内蔵サーバー中継', sub: '/api/stream/proxy' },
+    { id: 'builtin', label: '内蔵サーバー中継', sub: '/api/s/（同一オリジン）' },
     { id: 'direct', label: '直接接続', sub: '中継なし' },
   ];
 

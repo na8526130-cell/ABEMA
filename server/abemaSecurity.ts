@@ -83,9 +83,11 @@ export function validateStreamProxyUrl(rawUrl: string): URL | null {
 export function rewriteM3u8ForProxy(
   body: string,
   baseUrl: string,
-  proxyPathPrefix = '/api/stream/proxy'
+  proxyPathPrefix = '/api/stream/proxy',
+  urlFormatter?: (abs: string) => string
 ): string {
-  const toProxy = (abs: string) => `${proxyPathPrefix}?url=${encodeURIComponent(abs)}`;
+  const toProxy =
+    urlFormatter ?? ((abs: string) => `${proxyPathPrefix}?url=${encodeURIComponent(abs)}`);
   const lines = body.split(/\r?\n/);
 
   return lines
